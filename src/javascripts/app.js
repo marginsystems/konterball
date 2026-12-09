@@ -297,7 +297,7 @@ class PingPong {
   loadModeChooserAnimation() {
     return Promise.all([
       new Promise(resolve => {
-        $.getJSON('animations/1player-v3.json', data => {
+        fetch('animations/1player-v3.json').then(r => r.json()).then(data => {
           this.singleplayerAnimation = bodymovin.loadAnimation({
             container: document.getElementById('singleplayer-animation'),
             renderer: 'svg',
@@ -308,7 +308,7 @@ class PingPong {
         });
       }),
       new Promise(resolve => {
-        $.getJSON('animations/2player-v3.json', data => {
+        fetch('animations/2player-v3.json').then(r => r.json()).then(data => {
           this.multiplayerAnimation = bodymovin.loadAnimation({
             container: document.getElementById('multiplayer-animation'),
             renderer: 'svg',
