@@ -57,7 +57,7 @@ function WebVRManager(renderer, effect, params) {
     // Only enable VR mode if there's a VR device attached or we are running the
     // polyfill on mobile.
     if (!this.isVRCompatibleOverride) {
-      this.isVRCompatible =  !hmd.isPolyfilled || Util.isMobile();
+      this.isVRCompatible = Boolean(hmd && !hmd.isPolyfilled) || Util.isMobile();
     }
 
     switch (this.startMode) {
