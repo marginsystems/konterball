@@ -1,4 +1,3 @@
-import NoSleep from 'nosleep';
 import {TweenMax, TimelineMax, Power0, Power1, Power4, SlowMo, Back} from 'gsap';
 import $ from 'zepto-modules';
 import MobileDetect from 'mobile-detect';
@@ -298,7 +297,7 @@ class PingPong {
   loadModeChooserAnimation() {
     return Promise.all([
       new Promise(resolve => {
-        $.getJSON('/animations/1player-v3.json', data => {
+        $.getJSON('animations/1player-v3.json', data => {
           this.singleplayerAnimation = bodymovin.loadAnimation({
             container: document.getElementById('singleplayer-animation'),
             renderer: 'svg',
@@ -309,7 +308,7 @@ class PingPong {
         });
       }),
       new Promise(resolve => {
-        $.getJSON('/animations/2player-v3.json', data => {
+        $.getJSON('animations/2player-v3.json', data => {
           this.multiplayerAnimation = bodymovin.loadAnimation({
             container: document.getElementById('multiplayer-animation'),
             renderer: 'svg',
@@ -335,8 +334,14 @@ class PingPong {
     $('.reset-pose').on('click', this.scene.resetPose.bind(this.scene));
     $('button.btn').on('click', () => {this.scene.sound.playUI('button');});
     $('#reload').on('click', window.location.reload);
-    $('.join-room-screen .back-arrow').on('click', () => {this.backAnimation('.choose-mode-screen');});
-    $('.open-room-screen .back-arrow').on('click', () => {this.backAnimation('.choose-mode-screen');});
+    $('.join-room-screen .back-arrow').on('click', () => {
+      this.communication.disconnect();
+      this.backAnimation('.choose-mode-screen');
+    });
+    $('.open-room-screen .back-arrow').on('click', () => {
+      this.communication.disconnect();
+      this.backAnimation('.choose-mode-screen');
+    });
     $('.about-screen .back-arrow').on('click', () => {this.backAnimation(this.activeScreen, true);});
     $('.mute').on('click', this.scene.sound.toggleMute.bind(this.scene.sound));
     $('input').on('focus', e => {
@@ -451,9 +456,8 @@ class PingPong {
   }
 
   onStartClick() {
-    if (Util.isMobile()) {
-      const noSleep = new NoSleep();
-      noSleep.enable();
+    if (Util.isMobile() && navigator.wakeLock && typeof navigator.wakeLock.request === 'function') {
+      navigator.wakeLock.request('screen').catch(() => {});
     }
     this.activeScreen = '.choose-mode-screen';
     this.scene.sound.playLoop('bass-pad');
@@ -717,7 +721,7 @@ class PingPong {
       });
 
       // TODO annoying during development
-      this.emitter.on(EVENT.OPPONENT_CONNECTED, () => {
+      this.emitter.once(EVENT.OPPONENT_CONNECTED, () => {
         this.scene.sound.playUI('joined');
         $('.opponent-joined').text('Opponent joined');
         TweenMax.set('.opponent-icon > *', {fill: '#fff'});

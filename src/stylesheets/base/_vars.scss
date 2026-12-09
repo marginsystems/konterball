@@ -1,5 +1,5 @@
-@include font-face('AntiqueOlive', '/fonts/AntiqueOlive');
-@include font-face('FuturaItalic', '/fonts/FuturaItalic');
+@include font-face('AntiqueOlive', '../fonts/AntiqueOlive');
+@include font-face('FuturaItalic', '../fonts/FuturaItalic', normal, italic);
 
 $font-size: 20px;
 $font-size-large: 24px;

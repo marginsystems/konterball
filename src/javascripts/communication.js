@@ -1,11 +1,28 @@
-import deepstream from 'deepstream.io-client-js/dist/deepstream';
 import $ from 'zepto-modules';
-import chunk from 'lodash.chunk';
-import randomstring from 'randomstring';
 import {ACTION, EVENT} from './constants';
-import {rand} from './util/helpers';
 
-const availableChars = '23456789QWERTZUPASDFGHJKLYXCVBNM';
+const AVAILABLE_CHARS = '23456789QWERTZUPASDFGHJKLYXCVBNM';
+const MOVE_THROTTLE_MS = 50;
+
+function round4(n) {
+  const v = Number(n);
+  return Number.isFinite(v) ? Math.round(v * 10000) / 10000 : 0;
+}
+
+function randomCode(len) {
+  let out = '';
+  for (let i = 0; i < len; i += 1) {
+    out += AVAILABLE_CHARS[Math.floor(Math.random() * AVAILABLE_CHARS.length)];
+  }
+  return out;
+}
+
+function getOwaRealtime() {
+  if (typeof window !== 'undefined' && window.OWA && window.OWA.realtime && typeof window.OWA.realtime.session === 'function') {
+    return window.OWA.realtime;
+  }
+  return null;
+}
 
 export default class Communication {
   constructor(emitter) {
@@ -16,318 +33,449 @@ export default class Communication {
     this.pingNumber = 0;
     this.pingInterval = null;
     this.isOpponentConnected = false;
-    this.availableServers = [
-      'wss://konter-eu-1.madebywild.com:6020',
-    ];
-    // chunk available characters into n parts where n is the number of servers
-    this.availablePrefixes = chunk(
-      availableChars,
-      Math.floor(availableChars.length / this.availableServers.length)
-    );
-
-    // will store the timestamps of the pings
     this.pings = {};
-    // will store the roundtriptimes in ms
     this.roundTripTimes = [];
 
+    this.session = null;
+    this.ws = null;
+    this.myId = null;
+    this.GAME_ID = null;
+    this.lastMoveSentAt = 0;
+    this.pendingMove = null;
+    this.moveTimer = null;
+
     $(window).on('beforeunload', () => {
-      if (this.isOpponentConnected) {
-        // tell opponent we disconnected
-        this.statusRecord.set(`player-${this.isHost ? 1 : 2}`, {action: ACTION.DISCONNECT});
-      }
-      if (this.statusRecord) {
-        // delete all records
-        this.statusRecord.discard();
-        this.statusRecord.delete();
-        this.paddle1Record.discard();
-        this.paddle1Record.delete();
-        this.paddle2Record.discard();
-        this.paddle2Record.delete();
-        this.hitRecord.discard();
-        this.hitRecord.delete();
-        this.missRecord.discard();
-        this.missRecord.delete();
-        this.pingRecord.discard();
-        this.pingRecord.delete();
-      }
+      this.disconnect();
     });
   }
 
   setCallbacks(callbacks) {
-    this.callbacks = callbacks;
+    this.callbacks = callbacks || {};
   }
 
-  pingServer(hostIndex) {
-    return new Promise(resolve => {
-      const client = deepstream(this.availableServers[hostIndex]);
-      const timeout = setTimeout(() => {
-        client.close();
-        resolve('timeout');
-      }, 3000);
-      client.on('error', () => {
-        // in case a server is down it will throw an error
-        // ignore these and use timeout for determining that
-      });
-      client.on('connectionStateChanged', e => {
-        if (e !== deepstream.CONSTANTS.CONNECTION_STATE.ERROR
-            && e !== deepstream.CONSTANTS.CONNECTION_STATE.CLOSED
-            && e !== deepstream.CONSTANTS.CONNECTION_STATE.RECONNECTING) {
-          // we're in
-          clearTimeout(timeout);
-          client.close();
-          resolve(hostIndex);
-        }
-      });
+  disconnect() {
+    if (this.pingInterval) {
+      clearInterval(this.pingInterval);
+      this.pingInterval = null;
+    }
+    if (this.moveTimer) {
+      clearTimeout(this.moveTimer);
+      this.moveTimer = null;
+    }
+    this.pendingMove = null;
+    this.isOpponentConnected = false;
+    this.myId = null;
+    if (this.ws) {
+      const sock = this.ws;
+      this.ws = null;
+      try {
+        sock.onopen = null;
+        sock.onmessage = null;
+        sock.onerror = null;
+        sock.onclose = null;
+        sock.close(1000);
+      } catch (e) {
+        // ignore close errors
+      }
+    }
+  }
+
+  requestSession() {
+    const rt = getOwaRealtime();
+    if (!rt) {
+      return Promise.reject('realtime server unavailable');
+    }
+    return rt.session().then(session => {
+      if (!session || !session.server || !session.ticket) {
+        return Promise.reject('cannot connect to server');
+      }
+      this.session = session;
+      return session;
     });
   }
 
   chooseClosestServer() {
-    // try connecting to every available server, choose the one that answers first
-    return new Promise((resolve, reject) => {
-      Promise.race(this.availableServers.map((server, index) => this.pingServer(index))).then(fastestServer => {
-        if (fastestServer === 'timeout') {
-          reject(fastestServer);
-          return;
-        }
-        this.chosenServer = fastestServer;
-        // eslint-disable-next-line
-        return this.connectToServer(this.availableServers[fastestServer]);
-      }).then(() => {
-        resolve();
-      }).catch(e => {
-        console.warn(`error:  ${e}`);
-        reject(e);
-      });
-    });
-  }
-
-  connectToServer(host) {
-    // connect to the deepstream server
-    return new Promise((resolve, reject) => {
-      setTimeout(() => {
-        reject('timeout');
-      }, 2000);
-      this.client = deepstream(host, {
-        mergeStrategy: deepstream.MERGE_STRATEGIES.REMOTE_WINS,
-      });
-      this.client.login();
-      this.client.on('error', e => {
-        reject(e);
-      });
-      this.client.on('connectionStateChanged', e => {
-        if (e === deepstream.CONSTANTS.CONNECTION_STATE.OPEN) {
-          resolve();
-        }
-        if (e === deepstream.CONSTANTS.CONNECTION_STATE.ERROR) {
-          reject('error');
-        }
-      });
-    });
-  }
-
-  tryConnecting(id) {
-    // try to connect to a given room id. the first character is a code for
-    // which server the opponent is connected to. in case of 2 servers, the
-    // first half of the available characters is reserved for the first server,
-    // the second half is reserved for the second server. this way we can still
-    // have as many random combinations with 4 letters.
-    this.isHost = false;
-    return new Promise((resolve, reject) => {
-      let serverIndex = -1;
-      this.availablePrefixes.forEach((prefixes, index) => {
-        if (prefixes.indexOf(id[0]) !== -1) {
-          serverIndex = index;
-        }
-      });
-      if (serverIndex === -1) {
-        // impossible room code, there is no prefix like that
-        reject('no room found');
-      }
-      this.connectToServer(this.availableServers[serverIndex]).then(() => {
-        this.GAME_ID = id;
-        this.isHost = false;
-        this.setRecords();
-        this.statusRecord.subscribe('room-is-open', value => {
-          if (value) {
-            this.startListening();
-            this.statusRecord.set('player-2', {action: ACTION.CONNECT});
-            this.isOpponentConnected = true;
-            setTimeout(this.sendPings.bind(this), 1000);
-            resolve();
-          } else {
-            reject('room already full');
-          }
-        });
-        setTimeout(() => {
-          reject('no room found');
-        }, 2000);
-      }).catch(e => {
-        reject(e);
-      });
-    });
+    this.disconnect();
+    return this.requestSession().then(() => undefined);
   }
 
   openRoom() {
     this.isHost = true;
-    // pick a random prefix which belongs to the available prefixes for this server
-    const prefix = this.availablePrefixes[this.chosenServer][rand(0, this.availablePrefixes[this.chosenServer].length)];
-    this.GAME_ID = prefix + randomstring.generate({
-      length: 3,
-      charset: availableChars,
-    });
-    this.setRecords();
-    this.statusRecord.set('room-is-open', true);
-    this.startListening();
+    this.GAME_ID = randomCode(4);
+    this.pings = {};
+    this.roundTripTimes = [];
+    this.pingNumber = 0;
+    const world = this.GAME_ID.toLowerCase();
+    const session = this.session;
+    if (!session) {
+      return this.GAME_ID;
+    }
+
+    const ws = new WebSocket(session.server);
+    this.ws = ws;
+
+    ws.onopen = () => {
+      if (this.ws !== ws) return;
+      this.sendRaw({
+        t: 'hello',
+        v: 1,
+        ticket: session.ticket,
+        world,
+        profile: {role: 'host'},
+      });
+    };
+
+    ws.onmessage = ev => {
+      if (this.ws !== ws) return;
+      this.handleMessage(ev.data);
+    };
+
+    ws.onerror = () => {
+      if (this.ws !== ws) return;
+      if (!this.isOpponentConnected) {
+        $('.opponent-joined').text('cannot connect to server');
+      }
+    };
+
+    ws.onclose = () => {
+      if (this.ws !== ws) return;
+      this.ws = null;
+      if (this.isOpponentConnected) {
+        this.isOpponentConnected = false;
+        this.emitter.emit(EVENT.OPPONENT_DISCONNECTED);
+      }
+    };
+
     return this.GAME_ID;
   }
 
-  setRecords() {
-    this.statusRecord = this.client.record.getRecord(`${this.GAME_ID}-status`);
-    this.paddle1Record = this.client.record.getRecord(`${this.GAME_ID}-paddle1`);
-    this.paddle2Record = this.client.record.getRecord(`${this.GAME_ID}-paddle2`);
-    this.hitRecord = this.client.record.getRecord(`${this.GAME_ID}-hit`);
-    this.missRecord = this.client.record.getRecord(`${this.GAME_ID}-miss`);
-    this.pingRecord = this.client.record.getRecord(`${this.GAME_ID}-ping`);
+  tryConnecting(rawId) {
+    this.disconnect();
+    this.isHost = false;
+    this.pings = {};
+    this.roundTripTimes = [];
+    this.pingNumber = 0;
+
+    const id = String(rawId || '').trim().toUpperCase();
+    if (!/^[A-Z0-9]{4}$/.test(id)) {
+      return Promise.reject('no room found');
+    }
+    const world = id.toLowerCase();
+
+    return this.requestSession().then(session => new Promise((resolve, reject) => {
+      let settled = false;
+      const done = (ok, val) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timeout);
+        if (ok) resolve(val);
+        else reject(val);
+      };
+
+      const timeout = setTimeout(() => {
+        this.disconnect();
+        done(false, 'connection timed out');
+      }, 6000);
+
+      const ws = new WebSocket(session.server);
+      this.ws = ws;
+      this.GAME_ID = id;
+
+      ws.onopen = () => {
+        if (this.ws !== ws) return;
+        this.sendRaw({
+          t: 'hello',
+          v: 1,
+          ticket: session.ticket,
+          world,
+          profile: {role: 'guest'},
+        });
+      };
+
+      ws.onmessage = ev => {
+        if (this.ws !== ws) return;
+        if (!settled) {
+          let msg;
+          try {
+            msg = JSON.parse(ev.data);
+          } catch (e) {
+            return;
+          }
+          if (msg.t === 'error') {
+            this.disconnect();
+            done(false, msg.message || 'cannot connect to server');
+            return;
+          }
+          if (msg.t === 'welcome') {
+            if (typeof msg.room === 'string' && msg.room.indexOf('~') !== -1) {
+              this.disconnect();
+              done(false, 'room already full');
+              return;
+            }
+            const existing = Array.isArray(msg.players) ? msg.players : [];
+            if (existing.length === 0) {
+              this.disconnect();
+              done(false, 'no room found');
+              return;
+            }
+            this.myId = msg.id;
+            this.isOpponentConnected = true;
+            setTimeout(this.sendPings.bind(this), 1000);
+            done(true);
+            return;
+          }
+        }
+        this.handleMessage(ev.data);
+      };
+
+      ws.onerror = () => {
+        if (this.ws !== ws) return;
+        this.disconnect();
+        done(false, 'cannot connect to server');
+      };
+
+      ws.onclose = () => {
+        if (this.ws !== ws) return;
+        this.ws = null;
+        if (!settled) {
+          done(false, 'cannot connect to server');
+        } else if (this.isOpponentConnected) {
+          this.isOpponentConnected = false;
+          this.emitter.emit(EVENT.OPPONENT_DISCONNECTED);
+        }
+      };
+    }));
+  }
+
+  sendRaw(obj) {
+    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+      try {
+        this.ws.send(JSON.stringify(obj));
+      } catch (e) {
+        // ignore send errors on closing socket
+      }
+    }
+  }
+
+  handleMessage(raw) {
+    let msg;
+    try {
+      msg = JSON.parse(raw);
+    } catch (e) {
+      return;
+    }
+
+    switch (msg.t) {
+      case 'welcome':
+        this.myId = msg.id;
+        if (Array.isArray(msg.players) && msg.players.length > 0 && !this.isOpponentConnected) {
+          this.isOpponentConnected = true;
+          setTimeout(this.sendPings.bind(this), 1000);
+          this.emitter.emit(EVENT.OPPONENT_CONNECTED);
+        }
+        break;
+      case 'join':
+        if (!this.isOpponentConnected) {
+          this.isOpponentConnected = true;
+          setTimeout(this.sendPings.bind(this), 1000);
+          this.emitter.emit(EVENT.OPPONENT_CONNECTED);
+        }
+        break;
+      case 'leave':
+        if (this.isOpponentConnected) {
+          this.isOpponentConnected = false;
+          this.emitter.emit(EVENT.OPPONENT_DISCONNECTED);
+        }
+        break;
+      case 'snap':
+        if (Array.isArray(msg.players) && this.callbacks.receivedMove) {
+          for (let i = 0; i < msg.players.length; i += 1) {
+            const entry = msg.players[i];
+            if (Array.isArray(entry) && entry[0] !== this.myId && entry.length >= 7) {
+              this.callbacks.receivedMove({
+                position: {x: entry[1], y: entry[2], z: entry[3]},
+                rotation: {
+                  _x: entry[4],
+                  _y: entry[5],
+                  _z: entry[6],
+                  x: entry[4],
+                  y: entry[5],
+                  z: entry[6],
+                },
+              });
+            }
+          }
+        }
+        break;
+      case 'event':
+        this.handleEvent(msg.e);
+        break;
+      default:
+        break;
+    }
+  }
+
+  handleEvent(e) {
+    if (!e || typeof e !== 'object') return;
+    switch (e.a) {
+      case ACTION.HIT:
+        if (this.callbacks.receivedHit && Array.isArray(e.p) && Array.isArray(e.v)) {
+          this.callbacks.receivedHit({
+            point: {x: e.p[0], y: e.p[1], z: e.p[2]},
+            velocity: {x: e.v[0], y: e.v[1], z: e.v[2]},
+          });
+        }
+        break;
+      case ACTION.MISS:
+        if (this.callbacks.receivedMiss && Array.isArray(e.p) && Array.isArray(e.v)) {
+          this.callbacks.receivedMiss({
+            point: {x: e.p[0], y: e.p[1], z: e.p[2]},
+            velocity: {x: e.v[0], y: e.v[1], z: e.v[2]},
+            ballHasHitEnemyTable: Boolean(e.b),
+            isInit: Boolean(e.i),
+          });
+        }
+        break;
+      case ACTION.PAUSE:
+        if (this.isOpponentConnected) {
+          this.emitter.emit(EVENT.OPPONENT_PAUSED);
+        }
+        break;
+      case ACTION.UNPAUSE:
+        if (this.isOpponentConnected) {
+          this.emitter.emit(EVENT.OPPONENT_UNPAUSED);
+        }
+        break;
+      case ACTION.REQUEST_COUNTDOWN:
+        if (this.callbacks.receivedRequestCountdown) {
+          this.callbacks.receivedRequestCountdown();
+        }
+        break;
+      case ACTION.RESTART_GAME:
+        if (this.callbacks.receivedRestartGame) {
+          this.callbacks.receivedRestartGame();
+        }
+        break;
+      case ACTION.PING:
+        this.sendRaw({t: 'event', e: {a: ACTION.PONG, i: e.i}});
+        break;
+      case ACTION.PONG:
+        this.receivedPong({index: e.i});
+        break;
+      default:
+        break;
+    }
   }
 
   sendPings() {
+    if (this.pingInterval) {
+      clearInterval(this.pingInterval);
+    }
     this.pingInterval = setInterval(() => {
-      this.pings[this.pingNumber] = Date.now();
-      this.pingRecord.set(`player-${this.isHost ? 1 : 2}-ping-${this.pingNumber}`, {
-        index: this.pingNumber,
-        ping: true,
-      });
-      this.pingNumber += 1;
-      if (this.pingNumber >= 20) {
+      if (!this.isOpponentConnected || !this.ws || this.ws.readyState !== WebSocket.OPEN) {
         clearInterval(this.pingInterval);
+        this.pingInterval = null;
+        return;
+      }
+      const idx = this.pingNumber;
+      this.pings[idx] = Date.now();
+      this.sendRaw({t: 'event', e: {a: ACTION.PING, i: idx}});
+      this.pingNumber += 1;
+      if (this.pingNumber >= 12) {
+        clearInterval(this.pingInterval);
+        this.pingInterval = null;
       }
     }, 1000);
   }
 
   receivedPong(data) {
-    const rtt = Date.now() - this.pings[data.index];
+    const sent = this.pings[data.index];
+    if (typeof sent !== 'number') return;
+    const rtt = Date.now() - sent;
     this.roundTripTimes.push(rtt);
     this.roundTripTimes.sort((a, b) => a - b);
-    // get median of all received roundtrips, divide by 2 to get the one-way-latency
     this.latency = this.roundTripTimes[Math.floor(this.roundTripTimes.length / 2)] / 2;
   }
 
-  startListening() {
-    this.statusRecord.subscribe(`player-${this.isHost ? 2 : 1}`, value => {
-      switch (value.action) {
-        case ACTION.CONNECT:
-          setTimeout(this.sendPings.bind(this), 1000);
-          this.statusRecord.set('room-is-open', false);
-          this.isOpponentConnected = true;
-          this.emitter.emit(EVENT.OPPONENT_CONNECTED);
-          break;
-        case ACTION.DISCONNECT:
-          this.isOpponentConnected = false;
-          this.emitter.emit(EVENT.OPPONENT_DISCONNECTED);
-          break;
-        case ACTION.PAUSE:
-          if (this.isOpponentConnected) {
-            this.emitter.emit(EVENT.OPPONENT_PAUSED);
-          }
-          break;
-        case ACTION.UNPAUSE:
-          if (this.isOpponentConnected) {
-            this.emitter.emit(EVENT.OPPONENT_UNPAUSED);
-          }
-          break;
-        case ACTION.REQUEST_COUNTDOWN:
-          this.callbacks.receivedRequestCountdown();
-          break;
-        case ACTION.RESTART_GAME:
-          this.callbacks.receivedRestartGame();
-          break;
-        default:
-          console.warn('unknown action');
-      }
-    });
-    if (this.isHost) {
-      this.paddle2Record.subscribe('position', value => {
-        this.callbacks.receivedMove(value);
-      });
-    } else {
-      this.paddle1Record.subscribe('position', value => {
-        this.callbacks.receivedMove(value);
-      });
-    }
-    this.hitRecord.subscribe(`player-${this.isHost ? 2 : 1}`, value => {
-      this.callbacks.receivedHit(value);
-    });
-    this.missRecord.subscribe(`player-${this.isHost ? 2 : 1}`, value => {
-      this.callbacks.receivedMiss(value);
-    });
-    for (let i = 0; i < 20; i += 1) {
-      // make 20 ping records so the pings don't get mixed up
-      this.pingRecord.subscribe(`player-${this.isHost ? 2 : 1}-ping-${i}`, value => {
-        if (value.ping) {
-          this.pingRecord.set(`player-${this.isHost ? 1 : 2}-ping-${value.index}`, {
-            index: value.index,
-            pong: true,
-          });
-        } else {
-          this.receivedPong(value);
-        }
-      });
-    }
+  flushMove(state) {
+    this.lastMoveSentAt = Date.now();
+    this.sendRaw({t: 'state', s: state});
   }
 
   sendMove(position, rotation) {
-    if (this.isHost) {
-      this.paddle1Record.set('position', {position, rotation});
+    if (!this.isOpponentConnected || !position || !rotation) return;
+    const rx = rotation._x !== undefined ? rotation._x : rotation.x;
+    const ry = rotation._y !== undefined ? rotation._y : rotation.y;
+    const rz = rotation._z !== undefined ? rotation._z : rotation.z;
+    const state = [
+      round4(position.x),
+      round4(position.y),
+      round4(position.z),
+      round4(rx),
+      round4(ry),
+      round4(rz),
+    ];
+    const now = Date.now();
+    const wait = MOVE_THROTTLE_MS - (now - this.lastMoveSentAt);
+    if (wait <= 0) {
+      if (this.moveTimer) {
+        clearTimeout(this.moveTimer);
+        this.moveTimer = null;
+      }
+      this.pendingMove = null;
+      this.flushMove(state);
     } else {
-      this.paddle2Record.set('position', {position, rotation});
+      this.pendingMove = state;
+      if (!this.moveTimer) {
+        this.moveTimer = setTimeout(() => {
+          this.moveTimer = null;
+          if (this.pendingMove) {
+            const next = this.pendingMove;
+            this.pendingMove = null;
+            this.flushMove(next);
+          }
+        }, wait);
+      }
     }
   }
 
   sendHit(point, velocity) {
-    // insert timestamp so the record is actually updated
-    // in case we reset it twice with the same values
-    this.hitRecord.set(`player-${this.isHost ? 1 : 2}`, {
-      point,
-      velocity,
-      t: Date.now(),
+    this.sendRaw({
+      t: 'event',
+      e: {
+        a: ACTION.HIT,
+        p: [round4(point.x), round4(point.y), round4(point.z)],
+        v: [round4(velocity.x), round4(velocity.y), round4(velocity.z)],
+      },
     });
   }
 
   sendMiss(point, velocity, ballHasHitEnemyTable, isInit = false) {
-    this.missRecord.set(`player-${this.isHost ? 1 : 2}`, {
-      point,
-      velocity,
-      ballHasHitEnemyTable,
-      isInit,
-      t: Date.now(),
+    this.sendRaw({
+      t: 'event',
+      e: {
+        a: ACTION.MISS,
+        p: [round4(point.x), round4(point.y), round4(point.z)],
+        v: [round4(velocity.x), round4(velocity.y), round4(velocity.z)],
+        b: Boolean(ballHasHitEnemyTable),
+        i: Boolean(isInit),
+      },
     });
   }
 
   sendRestartGame() {
-    this.statusRecord.set(`player-${this.isHost ? 1 : 2}`, {
-      action: ACTION.RESTART_GAME,
-      t: Date.now(),
-    });
+    this.sendRaw({t: 'event', e: {a: ACTION.RESTART_GAME}});
   }
 
   sendRequestCountdown() {
-    this.statusRecord.set(`player-${this.isHost ? 1 : 2}`, {
-      action: ACTION.REQUEST_COUNTDOWN,
-      t: Date.now(),
-    });
+    this.sendRaw({t: 'event', e: {a: ACTION.REQUEST_COUNTDOWN}});
   }
 
   sendPause() {
-    this.statusRecord.set(`player-${this.isHost ? 1 : 2}`, {
-      action: ACTION.PAUSE,
-      t: Date.now(),
-    });
+    this.sendRaw({t: 'event', e: {a: ACTION.PAUSE}});
   }
 
   sendUnpause() {
-    this.statusRecord.set(`player-${this.isHost ? 1 : 2}`, {
-      action: ACTION.UNPAUSE,
-      t: Date.now(),
-    });
+    this.sendRaw({t: 'event', e: {a: ACTION.UNPAUSE}});
   }
 }

@@ -81,9 +81,9 @@ export default class Scene {
     // VR display
     this.display = null;
     this.textureLoader = new TextureLoader();
-    this.textureLoader.setPath('/textures/');
+    this.textureLoader.setPath('textures/');
     this.objLoader = new OBJLoader();
-    this.objLoader.setPath('/models/');
+    this.objLoader.setPath('models/');
     // three.js meshes
     this.table = null;
     this.tablePlane = null;

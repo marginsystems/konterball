@@ -1,0 +1,11 @@
+Open-Source Font Replacement Notice (SIL OFL 1.1)
+
+Upstream Konterball omits its original commercial fonts (Antique Olive and Futura).
+Open Web Arcade builds substitute two SIL Open Font License 1.1 typefaces:
+
+- Archivo Black by Omnibus-Type (https://github.com/Omnibus-Type/Archivo) — SIL OFL 1.1
+  Packaged as fonts/AntiqueOlive.{woff2,woff,json}.
+- Jost by Owen Earl / indestructible type* (https://indestructibletype.com/Jost.html) — SIL OFL 1.1
+  Packaged as fonts/Futura.{woff2,woff,json} and fonts/FuturaItalic.{woff2,woff}.
+
+Full SIL OFL 1.1 license: https://openfontlicense.org/
