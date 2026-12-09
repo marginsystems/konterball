@@ -203,7 +203,7 @@ export default class Scene {
       this.setupEffects();
 
       this.hud = new Hud(this.scene, this.config, this.emitter, this.objLoader);
-      this.crosshair = new Crosshair(this.scene, this.config);
+      this.crosshair = Crosshair(this.scene, this.config);
       this.crosshair.visible = false;
 
       Promise.all([
@@ -998,7 +998,7 @@ export default class Scene {
       this.restartPingpongTimeout();
       return;
     }
-    this.ball = new Ball(this.scene, this.config);
+    this.ball = Ball(this.scene, this.config);
     this.physics.addBall();
     this.restartPingpongTimeout();
   }
