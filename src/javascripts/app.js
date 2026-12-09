@@ -597,8 +597,8 @@ class PingPong {
           $('#join-room-button').css('pointer-events', 'none');
         }
       });
-      $('#room-form').on('submit', e => {
-        e.preventDefault();
+      const submitJoin = () => {
+        if (($('#room-code').val() || '').trim().length !== 4) return;
         // hack to close android keyboard after submit
         $('#room-code').attr('readonly', 'readonly');
         setTimeout(() => {
@@ -637,6 +637,10 @@ class PingPong {
           loadingTL.kill();
           $('#room-form .grey-text').text(err);
         });
+      };
+      $('#join-room-button').off('click').on('click', submitJoin);
+      $('#room-code').off('keydown').on('keydown', e => {
+        if (e.key === 'Enter' || e.keyCode === 13) submitJoin();
       });
 
       this.scene.sound.playUI('transition');
