@@ -21,7 +21,8 @@
     "screenfull": "3.0.2",
     "three": "0.84.0",
     "wordwrap": "1.0.0",
-    "zepto-modules": "1.0.1"
+    "zepto-modules": "1.0.1",
+    "events": "^3.3.0"
   },
   "devDependencies": {
     "@fontsource/archivo-black": "^5.1.0",
