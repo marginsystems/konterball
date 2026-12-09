@@ -2,14 +2,66 @@ import fs from 'node:fs';
 import opentype from 'opentype.js';
 
 /**
- * Converts a TTF/OTF/WOFF font file into Three.js FontLoader (facetype.js) JSON format.
+ * Reverses contour winding order to match facetype.js reverseFontDirections=true
+ * (required by Three.js 0.84 ShapeUtils hole triangulation for TrueType/WOFF fonts).
  */
+function reverseCommands(commands) {
+  const paths = [];
+  let current = [];
+  for (const cmd of commands) {
+    if (cmd.type === 'M') {
+      if (current.length) paths.push(current);
+      current = [cmd];
+    } else if (cmd.type !== 'Z') {
+      current.push(cmd);
+    } else {
+      current.push(cmd);
+      paths.push(current);
+      current = [];
+    }
+  }
+  if (current.length) paths.push(current);
+
+  const out = [];
+  for (const path of paths) {
+    const start = path[0];
+    if (!start || start.type !== 'M') continue;
+    const segs = [];
+    let px = start.x;
+    let py = start.y;
+    for (let i = 1; i < path.length; i += 1) {
+      const c = path[i];
+      if (c.type === 'L') {
+        segs.push({ type: 'L', x0: px, y0: py, x: c.x, y: c.y });
+        px = c.x; py = c.y;
+      } else if (c.type === 'Q') {
+        segs.push({ type: 'Q', x0: px, y0: py, x1: c.x1, y1: c.y1, x: c.x, y: c.y });
+        px = c.x; py = c.y;
+      } else if (c.type === 'C') {
+        segs.push({ type: 'C', x0: px, y0: py, x1: c.x1, y1: c.y1, x2: c.x2, y2: c.y2, x: c.x, y: c.y });
+        px = c.x; py = c.y;
+      } else if (c.type === 'Z' && (px !== start.x || py !== start.y)) {
+        segs.push({ type: 'L', x0: px, y0: py, x: start.x, y: start.y });
+        px = start.x; py = start.y;
+      }
+    }
+    if (!segs.length) continue;
+    out.push({ type: 'M', x: px, y: py });
+    for (let i = segs.length - 1; i >= 0; i -= 1) {
+      const s = segs[i];
+      if (s.type === 'L') out.push({ type: 'L', x: s.x0, y: s.y0 });
+      else if (s.type === 'Q') out.push({ type: 'Q', x1: s.x1, y1: s.y1, x: s.x0, y: s.y0 });
+      else if (s.type === 'C') out.push({ type: 'C', x1: s.x2, y1: s.y2, x2: s.x1, y2: s.y1, x: s.x0, y: s.y0 });
+    }
+  }
+  return out;
+}
+
 export function convertFontToThreeJson(inputPath, outputPath) {
   const font = opentype.loadSync(inputPath);
   const scale = (1000 * 100) / ((font.unitsPerEm || 2048) * 72);
   const glyphs = {};
 
-  // Printable ASCII + typographic apostrophe / dashes
   const chars = [];
   for (let cp = 32; cp <= 126; cp += 1) chars.push(String.fromCharCode(cp));
   chars.push('\u2019', '\u2018', '\u2013', '\u2014', '\u00a0');
@@ -24,7 +76,7 @@ export function convertFontToThreeJson(inputPath, outputPath) {
       o: '',
     };
 
-    const cmds = glyph.path && glyph.path.commands ? glyph.path.commands : [];
+    const cmds = reverseCommands((glyph.path && glyph.path.commands) || []);
     for (const cmd of cmds) {
       const t = cmd.type;
       if (t === 'M') {
@@ -32,10 +84,8 @@ export function convertFontToThreeJson(inputPath, outputPath) {
       } else if (t === 'L') {
         token.o += `l ${Math.round(cmd.x * scale)} ${Math.round(cmd.y * scale)} `;
       } else if (t === 'Q') {
-        // THREE.Font expects quadratic curve endpoint first, then control point
         token.o += `q ${Math.round(cmd.x * scale)} ${Math.round(cmd.y * scale)} ${Math.round(cmd.x1 * scale)} ${Math.round(cmd.y1 * scale)} `;
       } else if (t === 'C') {
-        // THREE.Font expects cubic curve endpoint first, then cp1, then cp2
         token.o += `b ${Math.round(cmd.x * scale)} ${Math.round(cmd.y * scale)} ${Math.round(cmd.x1 * scale)} ${Math.round(cmd.y1 * scale)} ${Math.round(cmd.x2 * scale)} ${Math.round(cmd.y2 * scale)} `;
       }
     }
@@ -61,8 +111,4 @@ export function convertFontToThreeJson(inputPath, outputPath) {
   };
 
   fs.writeFileSync(outputPath, JSON.stringify(result));
-}
-
-if (process.argv[1] && process.argv[1].endsWith('ttf-to-three-font.mjs') && process.argv[2] && process.argv[3]) {
-  convertFontToThreeJson(process.argv[2], process.argv[3]);
 }
