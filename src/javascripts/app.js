@@ -597,7 +597,8 @@ class PingPong {
           $('#join-room-button').css('pointer-events', 'none');
         }
       });
-      $('#room-form').on('submit', () => {
+      $('#room-form').on('submit', e => {
+        e.preventDefault();
         // hack to close android keyboard after submit
         $('#room-code').attr('readonly', 'readonly');
         setTimeout(() => {
